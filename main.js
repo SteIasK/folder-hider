@@ -29,9 +29,11 @@ function buildCss(folders) {
 		.map((path) => {
 			const attr = escapeAttrValue(path);
 			/* Obsidian 1.x 文件树结构：data-path 在内层 .nav-folder-title 行上，
-			   外层 .nav-folder 容器才是包含子项的整体，需用 :has() 反选才能整棵折叠 */
+			   外层 .nav-folder 容器才是包含子项的整体，需用 :has() 反选才能整棵折叠。
+			   直接子代(>)与后代匹配各留一条，防虚拟化渲染重建节点后层级变化导致漏配 */
 			return [
 				`.nav-folder:has(> .nav-folder-title[data-path="${attr}"])`,
+				`.nav-folder:has(.nav-folder-title[data-path="${attr}"])`,
 				`.nav-folder[data-path="${attr}"]`,
 			]
 				.map((selector) => `${selector} { display: none !important; }`)
@@ -104,6 +106,46 @@ class FolderHiderPlugin extends Plugin {
 				});
 			})
 		);
+
+		/* 文件树重渲染、打开文件等时机下注入的 style 可能丢失或过期，
+		   每次做自愈校验（style 在且内容最新时是无开销的字符串比较） */
+		this.registerEvent(
+			this.app.workspace.on("layout-change", () => this.ensureStyles())
+		);
+		this.registerEvent(
+			this.app.workspace.on("active-leaf-change", () => this.ensureStyles())
+		);
+
+		this.addCommand({
+			id: "debug-state",
+			name: "调试：检查隐藏状态（排障用）",
+			callback: () => {
+				const lines = [];
+				const styleEl = document.getElementById(STYLE_ELEMENT_ID);
+				lines.push(
+					`hidden=${this.settings.hidden}，列表 ${this.settings.folders.length} 项`
+				);
+				lines.push(`style元素：${styleEl ? "存在" : "缺失"}`);
+				for (const f of this.settings.folders) {
+					const title = document.querySelector(
+						`.nav-folder-title[data-path="${f}"]`
+					);
+					if (!title) {
+						lines.push(`✓ ${f}：DOM中无此节点（已隐藏或未渲染）`);
+						continue;
+					}
+					const folder = title.closest(".nav-folder");
+					const disp = folder
+						? getComputedStyle(folder).display
+						: "(无.nav-folder父级)";
+					lines.push(
+						`${disp === "none" ? "✓" : "✗"} ${f}：display=${disp}`
+					);
+				}
+				console.log("[Folder Hider 调试]\n" + lines.join("\n"));
+				new Notice(lines.join("\n"), 15000);
+			},
+		});
 
 		this.applyStyles();
 	}
@@ -188,10 +230,19 @@ class FolderHiderPlugin extends Plugin {
 
 	applyStyles() {
 		this.removeStyles();
+		this.ensureStyles();
+	}
+
+	/* 幂等自愈：style 在且内容与当前设置一致时为无操作（纯字符串比较） */
+	ensureStyles() {
 		if (!this.settings.hidden || this.settings.folders.length === 0) return;
-		const styleEl = document.createElement("style");
+		const css = buildCss(this.settings.folders);
+		let styleEl = document.getElementById(STYLE_ELEMENT_ID);
+		if (styleEl && styleEl.textContent === css) return;
+		if (styleEl) styleEl.remove();
+		styleEl = document.createElement("style");
 		styleEl.id = STYLE_ELEMENT_ID;
-		styleEl.textContent = buildCss(this.settings.folders);
+		styleEl.textContent = css;
 		document.head.appendChild(styleEl);
 	}
 
